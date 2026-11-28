@@ -1,5 +1,6 @@
 import os
 import requests
+import streamlit as st
 
 from pathlib import Path
 from dotenv import load_dotenv
@@ -13,7 +14,7 @@ from backend.prompt import create_movie_prompt
 BASE_DIR = Path(__file__).resolve().parent.parent
 ENV_PATH = BASE_DIR / ".env"
 
-load_dotenv(dotenv_path=ENV_PATH, override=True)
+load_dotenv(dotenv_path=ENV_PATH)
 
 
 # =====================================
@@ -33,33 +34,40 @@ session = requests.Session()
 
 def get_movie_recommendations(preferences):
 
-    api_key = os.getenv("OPENROUTER_API_KEY", "").strip()
+    # First try Streamlit Cloud Secrets
+    try:
+        api_key = st.secrets.get("OPENROUTER_API_KEY", "")
+    except Exception:
+        api_key = ""
+
+    # Fallback to local .env file
+    if not api_key:
+        api_key = os.getenv("OPENROUTER_API_KEY", "")
+
+    api_key = api_key.strip()
 
     if not api_key:
         return "Error: OpenRouter API key not found."
 
     try:
 
-        # Generate user prompt
         prompt = create_movie_prompt(preferences)
 
-        # API Headers
         headers = {
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
-            "HTTP-Referer": "http://localhost:8501",
+            "HTTP-Referer": "https://cinemate-ai.streamlit.app",
             "X-Title": "Cinemate AI"
         }
 
-        # Strict output format for frontend parser
         system_prompt = """
 You are Cinemate AI, an expert multilingual movie recommendation assistant.
 
-Recommend exactly 3 real movies or TV shows based on user preferences.
+Recommend exactly 3 real movies based on user preferences.
 
 IMPORTANT RULES:
 1. Follow the user's selected response language.
-2. Recommend exactly 3 titles.
+2. Recommend exactly 3 movie titles.
 3. Keep explanations short.
 4. Do not add an introduction or conclusion.
 5. Do not use Markdown tables.
@@ -95,10 +103,8 @@ Why Watch: A short explanation of why this movie is worth watching.
 Always include all six fields for every recommendation.
 """
 
-        # Request Payload
         payload = {
             "model": MODEL,
-
             "messages": [
                 {
                     "role": "system",
@@ -109,13 +115,11 @@ Always include all six fields for every recommendation.
                     "content": prompt
                 }
             ],
-
             "temperature": 0.4,
             "max_tokens": 1200,
             "stream": False
         }
 
-        # Send API Request
         response = session.post(
             OPENROUTER_URL,
             headers=headers,
@@ -127,23 +131,18 @@ Always include all six fields for every recommendation.
 
         result = response.json()
 
-        # Check API Error
         if "error" in result:
             return f"OpenRouter API Error: {result['error']}"
 
-        # Extract choices
         choices = result.get("choices", [])
 
         if not choices:
             return "Error: AI did not return recommendations."
 
         choice = choices[0]
-
         message = choice.get("message", {})
-
         content = message.get("content")
 
-        # Handle list response
         if isinstance(content, list):
 
             text_parts = []
@@ -158,7 +157,6 @@ Always include all six fields for every recommendation.
 
             content = "\n".join(text_parts)
 
-        # Check empty response
         if not content or not str(content).strip():
 
             return (
@@ -167,10 +165,6 @@ Always include all six fields for every recommendation.
             )
 
         return str(content).strip()
-
-    # =====================================
-    # ERROR HANDLING
-    # =====================================
 
     except requests.exceptions.Timeout:
         return "Error: AI request timed out. Please try again."
