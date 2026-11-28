@@ -1,19 +1,42 @@
 import os
 import requests
+import streamlit as st
+
 from pathlib import Path
 from dotenv import load_dotenv
 
 
 # ==========================================
-# CONFIGURATION
+# LOAD ENVIRONMENT VARIABLES
 # ==========================================
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 load_dotenv(BASE_DIR / ".env")
 
-TMDB_API_KEY = os.getenv("TMDB_API_KEY")
-OMDB_API_KEY = os.getenv("OMDB_API_KEY")
+
+# ==========================================
+# API KEY CONFIGURATION
+# ==========================================
+
+def get_api_key(key_name):
+
+    # First check Streamlit Cloud Secrets
+    try:
+        key = st.secrets.get(key_name, "")
+    except Exception:
+        key = ""
+
+    # Fallback to local .env
+    if not key:
+        key = os.getenv(key_name, "")
+
+    return key.strip()
+
+
+TMDB_API_KEY = get_api_key("TMDB_API_KEY")
+OMDB_API_KEY = get_api_key("OMDB_API_KEY")
+
 
 TMDB_BASE_URL = "https://api.themoviedb.org/3"
 
@@ -29,7 +52,7 @@ TMDB_BACKDROP_URL = "https://image.tmdb.org/t/p/w1280"
 def search_movie(movie_name):
 
     if not TMDB_API_KEY:
-        raise ValueError("TMDB_API_KEY not found in .env file.")
+        raise ValueError("TMDB_API_KEY not found in Secrets or .env file.")
 
     url = f"{TMDB_BASE_URL}/search/movie"
 
@@ -61,7 +84,6 @@ def search_movie(movie_name):
         if not movie_id:
             return None
 
-        # Return complete movie dictionary
         return get_movie_details(movie_id)
 
     except requests.RequestException as error:
@@ -120,7 +142,7 @@ def get_imdb_rating(imdb_id):
 def get_movie_details(movie_id):
 
     if not TMDB_API_KEY:
-        raise ValueError("TMDB_API_KEY not found in .env file.")
+        raise ValueError("TMDB_API_KEY not found in Secrets or .env file.")
 
     url = f"{TMDB_BASE_URL}/movie/{movie_id}"
 
@@ -157,23 +179,17 @@ def get_movie_details(movie_id):
 
     cast = credits.get("cast", [])
 
-    # Director
-
     directors = [
         person.get("name")
         for person in crew
         if person.get("job") == "Director"
     ]
 
-    # Producers
-
     producers = [
         person.get("name")
         for person in crew
         if person.get("job") == "Producer"
     ]
-
-    # Writers
 
     writers = [
         person.get("name")
@@ -183,8 +199,6 @@ def get_movie_details(movie_id):
             "Screenplay"
         ]
     ]
-
-    # Actors
 
     actors = [
         person.get("name")
