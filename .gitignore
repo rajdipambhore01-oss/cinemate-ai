@@ -28,3 +28,7 @@ dist/
 # OS files
 .DS_Store
 Thumbs.db
+database/cinemate.db
+.streamlit/secrets.toml
+.env
+venv/

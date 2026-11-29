@@ -33,7 +33,7 @@ def get_connection():
 
 
 # ==========================================
-# INITIALIZE DATABASE TABLES
+# INITIALIZE DATABASE
 # ==========================================
 
 def init_db():
@@ -41,39 +41,55 @@ def init_db():
     conn = get_connection()
     cursor = conn.cursor()
 
-    # USERS TABLE
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS users (
 
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-
             full_name TEXT NOT NULL,
-
             email TEXT UNIQUE NOT NULL,
-
             password_hash TEXT NOT NULL,
-
             salt TEXT NOT NULL,
-
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 
         )
     """)
 
-    # FAVORITES TABLE
+    # Add new columns to existing database safely
+    existing_columns = [
+        row["name"]
+        for row in cursor.execute(
+            "PRAGMA table_info(users)"
+        ).fetchall()
+    ]
+
+    new_columns = {
+        "google_sub": "TEXT",
+        "last_login": "TIMESTAMP",
+        "login_count": "INTEGER DEFAULT 0"
+    }
+
+    for column, definition in new_columns.items():
+
+        if column not in existing_columns:
+
+            cursor.execute(
+                f"ALTER TABLE users ADD COLUMN {column} {definition}"
+            )
+
+    cursor.execute("""
+        CREATE UNIQUE INDEX IF NOT EXISTS
+        idx_users_google_sub
+        ON users(google_sub)
+    """)
+
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS favorites (
 
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-
             user_id INTEGER NOT NULL,
-
             movie_id TEXT NOT NULL,
-
             movie_data TEXT NOT NULL,
-
             explanation TEXT DEFAULT '',
-
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
 
             FOREIGN KEY (user_id)
@@ -109,6 +125,29 @@ def hash_password(password, salt=None):
 
 
 # ==========================================
+# LOGIN TRACKING
+# ==========================================
+
+def update_login_tracking(user_id):
+
+    conn = get_connection()
+
+    try:
+
+        conn.execute("""
+            UPDATE users
+            SET last_login = CURRENT_TIMESTAMP,
+                login_count = COALESCE(login_count, 0) + 1
+            WHERE id = ?
+        """, (user_id,))
+
+        conn.commit()
+
+    finally:
+        conn.close()
+
+
+# ==========================================
 # USER REGISTRATION
 # ==========================================
 
@@ -133,9 +172,8 @@ def register_user(full_name, email, password):
     try:
 
         conn = get_connection()
-        cursor = conn.cursor()
 
-        cursor.execute("""
+        conn.execute("""
             INSERT INTO users
             (full_name, email, password_hash, salt)
             VALUES (?, ?, ?, ?)
@@ -165,7 +203,7 @@ def register_user(full_name, email, password):
 
 
 # ==========================================
-# USER LOGIN
+# EMAIL PASSWORD LOGIN
 # ==========================================
 
 def login_user(email, password):
@@ -177,15 +215,13 @@ def login_user(email, password):
     try:
 
         conn = get_connection()
-        cursor = conn.cursor()
 
-        cursor.execute("""
-            SELECT id, full_name, email, password_hash, salt
+        user = conn.execute("""
+            SELECT id, full_name, email,
+                   password_hash, salt
             FROM users
             WHERE email = ?
-        """, (email,))
-
-        user = cursor.fetchone()
+        """, (email,)).fetchone()
 
         if user is None:
             return False, None
@@ -200,17 +236,124 @@ def login_user(email, password):
             user["password_hash"]
         ):
 
-            return True, {
+            user_data = {
                 "id": user["id"],
                 "full_name": user["full_name"],
                 "email": user["email"]
             }
+
+            conn.execute("""
+                UPDATE users
+                SET last_login = CURRENT_TIMESTAMP,
+                    login_count = COALESCE(login_count, 0) + 1
+                WHERE id = ?
+            """, (user["id"],))
+
+            conn.commit()
+
+            return True, user_data
 
         return False, None
 
     except sqlite3.Error:
 
         return False, None
+
+    finally:
+
+        if conn:
+            conn.close()
+
+
+# ==========================================
+# GOOGLE LOGIN / USER REGISTRATION
+# ==========================================
+
+def google_login_user(full_name, email, google_sub):
+
+    full_name = (full_name or "").strip()
+    email = (email or "").strip().lower()
+    google_sub = (google_sub or "").strip()
+
+    if not full_name or not google_sub:
+        return False, None, "Google account information is incomplete."
+
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+        return False, None, "Invalid Google email address."
+
+    conn = None
+
+    try:
+
+        conn = get_connection()
+
+        user = conn.execute("""
+            SELECT *
+            FROM users
+            WHERE email = ?
+        """, (email,)).fetchone()
+
+        if user:
+
+            # Prevent linking another Google identity
+            if user["google_sub"] and user["google_sub"] != google_sub:
+                return False, None, "This email is linked to another Google account."
+
+            conn.execute("""
+                UPDATE users
+                SET full_name = ?,
+                    google_sub = ?,
+                    last_login = CURRENT_TIMESTAMP,
+                    login_count = COALESCE(login_count, 0) + 1
+                WHERE id = ?
+            """, (
+                full_name,
+                google_sub,
+                user["id"]
+            ))
+
+            user_id = user["id"]
+
+        else:
+
+            random_password = secrets.token_urlsafe(32)
+            password_hash, salt = hash_password(random_password)
+
+            cursor = conn.execute("""
+                INSERT INTO users
+                (
+                    full_name,
+                    email,
+                    password_hash,
+                    salt,
+                    google_sub,
+                    last_login,
+                    login_count
+                )
+                VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP, 1)
+            """, (
+                full_name,
+                email,
+                password_hash,
+                salt,
+                google_sub
+            ))
+
+            user_id = cursor.lastrowid
+
+        conn.commit()
+
+        user_data = {
+            "id": user_id,
+            "full_name": full_name,
+            "email": email
+        }
+
+        return True, user_data, "Google login successful!"
+
+    except sqlite3.Error:
+
+        return False, None, "Unable to process Google login."
 
     finally:
 
@@ -229,30 +372,64 @@ def get_user(user_id):
     try:
 
         conn = get_connection()
-        cursor = conn.cursor()
 
-        cursor.execute("""
-            SELECT id, full_name, email, created_at
+        user = conn.execute("""
+            SELECT id, full_name, email,
+                   created_at, last_login, login_count
             FROM users
             WHERE id = ?
-        """, (user_id,))
-
-        user = cursor.fetchone()
+        """, (user_id,)).fetchone()
 
         if user:
 
-            return {
-                "id": user["id"],
-                "full_name": user["full_name"],
-                "email": user["email"],
-                "created_at": user["created_at"]
-            }
+            return dict(user)
 
         return None
 
     except sqlite3.Error:
 
         return None
+
+    finally:
+
+        if conn:
+            conn.close()
+
+
+# ==========================================
+# ADMIN - GET ALL REGISTERED USERS
+# ==========================================
+
+def get_all_users():
+
+    conn = None
+
+    try:
+
+        conn = get_connection()
+
+        users = conn.execute("""
+            SELECT
+                id,
+                full_name,
+                email,
+                created_at,
+                last_login,
+                login_count,
+                CASE
+                    WHEN google_sub IS NOT NULL
+                    THEN 'Google'
+                    ELSE 'Email/Password'
+                END AS login_method
+            FROM users
+            ORDER BY created_at DESC
+        """).fetchall()
+
+        return [dict(user) for user in users]
+
+    except sqlite3.Error:
+
+        return []
 
     finally:
 
@@ -280,12 +457,14 @@ def add_favorite(user_id, movie, explanation=""):
 
     try:
 
-        movie_data = json.dumps(movie, ensure_ascii=False)
+        movie_data = json.dumps(
+            movie,
+            ensure_ascii=False
+        )
 
         conn = get_connection()
-        cursor = conn.cursor()
 
-        cursor.execute("""
+        conn.execute("""
             INSERT INTO favorites
             (user_id, movie_id, movie_data, explanation)
             VALUES (?, ?, ?, ?)
@@ -326,16 +505,14 @@ def get_user_favorites(user_id):
     try:
 
         conn = get_connection()
-        cursor = conn.cursor()
 
-        cursor.execute("""
-            SELECT movie_id, movie_data, explanation, created_at
+        rows = conn.execute("""
+            SELECT movie_id, movie_data,
+                   explanation, created_at
             FROM favorites
             WHERE user_id = ?
             ORDER BY created_at DESC
-        """, (user_id,))
-
-        rows = cursor.fetchall()
+        """, (user_id,)).fetchall()
 
         favorites = []
 
@@ -376,9 +553,8 @@ def remove_favorite(user_id, movie_id):
     try:
 
         conn = get_connection()
-        cursor = conn.cursor()
 
-        cursor.execute("""
+        cursor = conn.execute("""
             DELETE FROM favorites
             WHERE user_id = ?
             AND movie_id = ?
